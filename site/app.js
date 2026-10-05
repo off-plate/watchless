@@ -13,7 +13,7 @@ const el = {
   recentWrap: $('recentWrap'), recent: $('recent'),
   thumb: $('thumb'), title: $('title'), facts: $('facts'),
   rail: $('rail'), chapters: $('chapters'), transcript: $('transcript'),
-  brief: $('brief'), briefAbout: $('briefAbout'), briefPoints: $('briefPoints'),
+  brief: $('brief'), briefAbout: $('briefAbout'), briefPoints: $('briefPoints'), briefMore: $('briefMore'),
   search: $('search'), hits: $('hits'), body: document.querySelector('.body'),
 };
 
@@ -118,7 +118,18 @@ function render(payload) {
   if (brief) {
     el.briefAbout.textContent = brief.about || '';
     el.briefAbout.hidden = !brief.about;
-    el.briefPoints.innerHTML = (brief.takeaways || []).map((t) => `<li>${esc(t)}</li>`).join('');
+    // v2 briefs carry explained points with a time, outcomes and mentions;
+    // older ones only the bare takeaways.
+    el.briefPoints.innerHTML = brief.points
+      ? brief.points.map((p) => `<li><strong>${esc(p.point)}</strong>`
+        + (p.sec != null ? ` <a class="ts" target="_blank" rel="noopener" href="${payload.url}&t=${p.sec}s">${esc(p.at)}</a>` : '')
+        + (p.detail ? `<span class="brief-detail">${esc(p.detail)}</span>` : '') + '</li>').join('')
+      : (brief.takeaways || []).map((t) => `<li>${esc(t)}</li>`).join('');
+    const list = (title, items) => items?.length
+      ? `<h3 class="label brief-sub">${title}</h3><ul class="brief-list">${items.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>` : '';
+    el.briefMore.innerHTML = list('What to take away', brief.outcomes) + list('Mentioned', brief.mentions)
+      + (brief.verdict ? `<p class="brief-verdict">${esc(brief.verdict)}</p>` : '')
+      + (brief.coversUpTo ? `<p class="brief-note">This brief covers the first ${clock(brief.coversUpTo)}.</p>` : '');
   }
 
   const chapters = payload.chapters || [];
@@ -247,7 +258,11 @@ function asMarkdown() {
   const brief = current.summary;
   if (brief) {
     if (brief.about) head.push(brief.about, '');
-    (brief.takeaways || []).forEach((t) => head.push(`- ${t}`));
+    if (brief.points) brief.points.forEach((p) => head.push(`- **${p.point}** (${p.at}) ${p.detail}`));
+    else (brief.takeaways || []).forEach((t) => head.push(`- ${t}`));
+    if (brief.outcomes?.length) head.push('', '## What to take away', ...brief.outcomes.map((t) => `- ${t}`));
+    if (brief.mentions?.length) head.push('', '## Mentioned', ...brief.mentions.map((t) => `- ${t}`));
+    if (brief.verdict) head.push('', brief.verdict);
     head.push('');
   }
   return `${head.join('\n')}\n${asText(true)}\n`;

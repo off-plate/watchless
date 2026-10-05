@@ -411,13 +411,39 @@ async function fromDataApi(id) {
 
 /* --------------------------------------------------------------- summary */
 
-const BRIEF = `You are reading the transcript of a YouTube video for someone deciding whether they need to watch it at all.
+const BRIEF = `You turn a YouTube transcript into a brief that replaces watching the video. The reader wants every idea worth having, explained well enough to use, without the hour.
 
 Reply with JSON only, in exactly this shape:
-{"about": "one or two sentences on what this video is and who it is for",
- "takeaways": ["the substantive points, one per string, between three and seven of them"]}
+{"about": "two or three sentences: what this video is, who is talking, who it is for and what question it answers",
+ "verdict": "one sentence: is the full video worth watching after reading this, and for whom",
+ "points": [{"point": "the claim, finding or instruction itself, as one short sentence", "detail": "two to four sentences explaining it the way the speaker did: the reasoning, the example, the numbers, the how", "at": "m:ss where it starts, taken from the nearest [m:ss] marker"}],
+ "outcomes": ["what the reader can take away or do because of this video, concrete and actionable"],
+ "mentions": ["tools, books, people, numbers or resources named that are worth noting, each with a few words of context"]}
 
-Write in the same language the transcript is in. Every takeaway must carry the actual claim, finding or instruction, so that reading the list is a real substitute for watching: "Interest rates, not demand, drove the 2021 price rise" rather than "Discussion of interest rates". Order them as the video makes them. No preamble, no markdown, no numbering, nothing outside the JSON.`;
+Rules. Between four and ten points, in the order the video makes them, covering the whole video, not just the start. A point carries the actual substance: "Raise prices before adding features; churn barely moved when they went from 29 to 49 dollars" and never "Discussion of pricing". Between two and six outcomes. Mentions may be an empty list. Write in the same language as the transcript. No preamble, no markdown, nothing outside the JSON.`;
+
+/* Groq's free tier gives every model 8,000 tokens a minute, and that budget
+   covers the prompt, the hidden reasoning and the answer together. About
+   20,000 characters of transcript leaves room for the rest: roughly the first
+   25 minutes of talk. A longer video gets a brief of what fits, and says so,
+   rather than failing outright (his call, 2026-10-05: he does not read
+   hour-long videos through this). */
+const BRIEF_CHARS = 20000;
+const mmss = (sec) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
+/** The transcript as lines with a [m:ss] marker roughly every 30 seconds, so a
+ *  point can say where it starts. Cut at BRIEF_CHARS; returns where it stopped. */
+function timedText(segments) {
+  let out = '', line = '', mark = -Infinity, upTo = 0;
+  for (const seg of segments) {
+    if (seg.start - mark >= 30) {
+      if (line) out += line + '\n';
+      line = `[${mmss(seg.start)}]`; mark = seg.start;
+    }
+    if (out.length + line.length > BRIEF_CHARS) return { text: out, upTo, partial: true };
+    line += ' ' + seg.text; upTo = seg.start;
+  }
+  return { text: out + line, upTo, partial: false };
+}
 
 /** What the video is and what it says. Bought once per video: the result is
  *  cached inside the transcript payload, so reopening one never asks again. */
@@ -434,20 +460,21 @@ function stripReasoning(raw) {
 }
 
 async function summarise(payload) {
+  const timed = timedText(payload.segments);
   const send = (extra) => fetch(AI_URL, {
     method: 'POST',
     headers: { authorization: `Bearer ${AI_KEY}`, 'content-type': 'application/json' },
     body: JSON.stringify({
       model: AI_MODEL,
       temperature: 0.2,
+      max_completion_tokens: 3000,
       response_format: { type: 'json_object' },
       ...extra,
       messages: [
         { role: 'system', content: BRIEF },
         {
           role: 'user',
-          content: `Title: ${payload.title}\nChannel: ${payload.channel}\n\n`
-            + payload.segments.map((s) => s.text).join(' '),
+          content: `Title: ${payload.title}\nChannel: ${payload.channel}\n\n${timed.text}`,
         },
       ],
     }),
@@ -457,7 +484,9 @@ async function summarise(payload) {
   // whole answer thinking out loud if allowed to. Ask for the reasoning to be
   // hidden, then give ground one parameter at a time rather than lose the call:
   // not every model accepts every knob, and a 400 is how it says which.
-  let res = await send({ reasoning_format: 'hidden', reasoning_effort: 'none' });
+  // gpt-oss takes include_reasoning and an effort of 'low', and refuses
+  // reasoning_format; other models the other way round.
+  let res = await send({ include_reasoning: false, reasoning_effort: 'low' });
   if (res.status === 400) res = await send({ reasoning_format: 'hidden' });
   if (res.status === 400) res = await send({});
 
@@ -480,14 +509,25 @@ async function summarise(payload) {
     throw new Error(`brief was not json: ${raw.slice(0, 60).replace(/\s+/g, ' ')}`);
   }
 
-  const about = String(parsed.about || '').trim();
-  const takeaways = (Array.isArray(parsed.takeaways) ? parsed.takeaways : [])
-    .map((t) => String(t).trim())
-    .filter(Boolean)
-    .slice(0, 7);
-  if (!about && !takeaways.length) throw new Error('brief came back empty');
-
-  return { about, takeaways, model: body.model || AI_MODEL };
+  const str = (v) => String(v ?? '').trim();
+  const about = str(parsed.about);
+  const points = (Array.isArray(parsed.points) ? parsed.points : [])
+    .map((p) => ({ point: str(p?.point), detail: str(p?.detail), at: str(p?.at) }))
+    .filter((p) => p.point)
+    .slice(0, 12)
+    // The model mostly keeps the video's order but not always; the clock does.
+    .map((p) => ({ ...p, sec: /^\d+:\d\d$/.test(p.at) ? Number(p.at.split(':')[0]) * 60 + Number(p.at.split(':')[1]) : null }))
+    .sort((x, y) => (x.sec ?? Infinity) - (y.sec ?? Infinity));
+  const list = (v, n) => (Array.isArray(v) ? v : []).map(str).filter(Boolean).slice(0, n);
+  if (!about && !points.length) throw new Error('brief came back empty');
+  // `takeaways` stays for anything that still reads the first shape.
+  const takeaways = points.map((p) => p.point);
+  return {
+    v: 2, about, verdict: str(parsed.verdict), points, outcomes: list(parsed.outcomes, 8),
+    mentions: list(parsed.mentions, 12), takeaways,
+    ...(timed.partial ? { coversUpTo: Math.round(timed.upTo) } : {}),
+    model: body.model || AI_MODEL,
+  };
 }
 
 /* ----------------------------------------------------------------- cache */
@@ -689,7 +729,21 @@ export default async (request) => {
 
   if (url.searchParams.get('refresh') !== '1') {
     const hit = await cacheGet(id);
-    if (hit) return json(200, { ...hit, cached: true });
+    if (hit) {
+      // Videos read before the full brief existed get one now, once: Groq is
+      // free, and the transcript itself is not bought again.
+      if (AI_KEY && hit.summary?.v !== 2 && hit.segments?.length) {
+        const budget = await quota(`${thisMonth()}:summary`, SUMMARY_CAP);
+        if (budget.allowed) {
+          try {
+            hit.summary = await summarise(hit);
+            await spend(budget.month);
+            await cachePut(id, hit);
+          } catch { /* keep the old brief rather than fail the read */ }
+        }
+      }
+      return json(200, { ...hit, cached: true });
+    }
   }
 
   const tried = [];

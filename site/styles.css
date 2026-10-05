@@ -268,3 +268,14 @@ mark.on{background:var(--red);color:var(--paper)}
   .brief{page-break-inside:avoid;border-top:1pt solid #000}
   a{text-decoration:none}
 }
+
+/* The full brief (2026-10-05): each point explained under it, then what to
+   take away, what was named, and whether the video is still worth the time. */
+.brief-points li strong{font-weight:600}
+.brief-points .ts{margin-left:6px;font:400 11px/1 var(--mono);color:var(--red)}
+.brief-detail{display:block;margin-top:4px;color:var(--ink);opacity:.82}
+.brief-sub{margin-top:26px}
+.brief-list{margin:10px 0 0;padding-left:18px;font:400 15px/1.55 var(--serif)}
+.brief-list li{margin-top:6px}
+.brief-verdict{margin:22px 0 0;font:italic 400 16px/1.55 var(--serif)}
+.brief-note{margin:10px 0 0;font:400 12px/1.4 var(--mono);opacity:.7}
